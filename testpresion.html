@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Analizador de Presión - LabProjects</title>
+    <!-- Tailwind CSS para diseño -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React y Dependencias (Orden Crítico) -->
+    <script src="https://unpkg.com/react@18.2.0/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/prop-types@15.8.1/prop-types.min.js"></script>
+    
+    <!-- Recharts UMD (Debe cargar después de React y Prop-types) -->
+    <script src="https://unpkg.com/recharts@2.10.3/umd/Recharts.js"></script>
+    
+    <!-- Babel para JSX y Lucide para Iconos -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    
+    <style>
+        body { background-color: #f8fafc; }
+        .recharts-cartesian-grid-horizontal line, .recharts-cartesian-grid-vertical line {
+            stroke: #f1f5f9;
+        }
+        /* Fix for potential layout shifts during icon loading */
+        .icon-container svg { display: block; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+        
+        // Destructuring Recharts with fallback check
+        const { 
+            AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Line 
+        } = window.Recharts || {};
+
+        /**
+         * Componente Icon corregido para evitar HierarchyRequestError.
+         * En lugar de buscar en todo el documento, crea un nodo interno
+         * que Lucide transforma de forma segura.
+         */
+        const Icon = ({ name, size = 18, className = "" }) => {
+            const ref = useRef(null);
+            
+            useEffect(() => {
+                if (ref.current && window.lucide && window.lucide[name]) {
+                    // Inyectamos un marcador temporal para que Lucide lo reemplace
+                    ref.current.innerHTML = `<i data-lucide="${name}"></i>`;
+                    
+                    // Ejecutamos la creación del icono limitada al contenedor del componente
+                    lucide.createIcons({
+                        icons: { [name]: lucide[name] },
+                        attrs: { 
+                            strokeWidth: 2, 
+                            width: size, 
+                            height: size,
+                            class: className
+                        }
+                    });
+                }
+            }, [name, size, className]);
+            
+            return <span ref={ref} className="icon-container inline-flex items-center justify-center" />;
+        };
+
+        const LabProjectsLogo = () => (
+            <div className="flex items-center gap-2 group cursor-default">
+                <div className="relative flex items-center justify-center">
+                    <svg width="32" height="32" viewBox="0 0 100 100">
+                        <rect x="20" y="20" width="60" height="60" rx="12" fill="#1e293b" />
+                        <path d="M40 35 L40 65 M40 65 L60 65" stroke="white" strokeWidth="8" strokeLinecap="round" fill="none" />
+                        <circle cx="65" cy="35" r="6" fill="#3b82f6" />
+                    </svg>
+                </div>
+                <div className="flex flex-col">
+                    <span className="text-sm font-black tracking-tighter text-slate-800 leading-none">LAB</span>
+                    <span className="text-[10px] font-bold tracking-[0.2em] text-blue-600 leading-none">PROJECTS</span>
+                </div>
+            </div>
+        );
+
+        const StatCard = ({ title, value, unit, icon, colorClass }) => (
+            <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100 flex items-center gap-4">
+                <div className={`p-3 rounded-lg ${colorClass} text-white`}>
+                    <Icon name={icon} size={24} />
+                </div>
+                <div>
+                    <p className="text-sm text-slate-500 font-medium">{title}</p>
+                    <div className="flex items-baseline gap-1">
+                        <span className="text-2xl font-bold text-slate-800">{value.toFixed(3)}</span>
+                        <span className="text-xs text-slate-400 font-bold uppercase">{unit}</span>
+                    </div>
+                </div>
+            </div>
+        );
+
+        const App = () => {
+            const [data, setData] = useState([]);
+            const [filteredData, setFilteredData] = useState([]);
+            const [error, setError] = useState(null);
+            const [timeRange, setTimeRange] = useState({ start: '', end: '' });
+            const [threshold, setThreshold] = useState(0); 
+            const fileInputRef = useRef(null);
+
+            if (!window.Recharts) {
+                return (
+                    <div className="p-8 text-center text-red-600 font-bold">
+                        Error Crítico: No se pudo cargar la librería de gráficos (Recharts). 
+                        Por favor, revisa tu conexión a internet.
+                    </div>
+                );
+            }
+
+            const parseCSV = (text) => {
+                const lines = text.split(/\r?\n/);
+                if (lines.length === 0) return [];
+                
+                // Limpiar headers de espacios y BOM
+                const headers = lines[0].replace(/^\ufeff/, '').split(';').map(h => h.trim());
+                
+                const dateIdx = headers.findIndex(h => h.includes('LOGDATE'));
+                const pressureIdx = headers.findIndex(h => h.includes('PRESION - Value'));
+                
+                if (dateIdx === -1 || pressureIdx === -1) {
+                    throw new Error('Formato incompatible: No se encontraron las columnas LOGDATE o PRESION.');
+                }
+
+                const results = [];
+                for (let i = 1; i < lines.length; i++) {
+                    const cols = lines[i].split(';');
+                    if (cols.length < headers.length) continue;
+                    
+                    const date = new Date(cols[dateIdx]);
+                    // Manejar formato de miles y decimales europeo si es necesario
+                    const rawValue = cols[pressureIdx]?.replace(',', '.') || '0';
+                    const pressure = parseFloat(rawValue);
+                    
+                    if (!isNaN(date.getTime()) && !isNaN(pressure)) {
+                        results.push({ timestamp: date.getTime(), pressure });
+                    }
+                }
+                
+                if (results.length === 0) throw new Error('El archivo no contiene registros válidos.');
+                
+                return results.sort((a, b) => a.timestamp - b.timestamp);
+            };
+
+            const handleFileUpload = (e) => {
+                const file = e.target.files[0];
+                if (!file) return;
+                
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    try {
+                        const parsed = parseCSV(event.target.result);
+                        setData(parsed);
+                        setFilteredData(parsed);
+                        if (parsed.length > 0) {
+                            setTimeRange({
+                                start: new Date(parsed[0].timestamp).toISOString().slice(0, 16),
+                                end: new Date(parsed[parsed.length - 1].timestamp).toISOString().slice(0, 16)
+                            });
+                        }
+                        setError(null);
+                    } catch (err) { 
+                        setError(err.message); 
+                        setData([]);
+                    }
+                };
+                reader.readAsText(file);
+            };
+
+            useEffect(() => {
+                if (data.length > 0 && timeRange.start && timeRange.end) {
+                    const s = new Date(timeRange.start).getTime();
+                    const e = new Date(timeRange.end).getTime();
+                    setFilteredData(data.filter(d => d.timestamp >= s && d.timestamp <= e));
+                }
+            }, [timeRange, data]);
+
+            const stats = useMemo(() => {
+                if (filteredData.length === 0) return { max: 0, min: 0, avg: 0 };
+                const p = filteredData.map(d => d.pressure);
+                return { 
+                    max: Math.max(...p), 
+                    min: Math.min(...p), 
+                    avg: p.reduce((a, b) => a + b, 0) / p.length 
+                };
+            }, [filteredData]);
+
+            const continuityData = useMemo(() => {
+                if (filteredData.length < 2) return [];
+                
+                // Estimar intervalo entre muestras
+                const avgInterval = (filteredData[filteredData.length-1].timestamp - filteredData[0].timestamp) / (filteredData.length - 1);
+                const groups = {};
+                
+                filteredData.forEach(d => {
+                    const key = new Date(d.timestamp).toLocaleDateString('es-ES', {
+                        day: '2-digit', month: '2-digit', year: 'numeric'
+                    });
+                    if (!groups[key]) groups[key] = 0;
+                    if (d.pressure > threshold) groups[key] += avgInterval;
+                });
+                
+                return Object.entries(groups).map(([date, ms]) => ({
+                    date, 
+                    hours: Math.min(ms / (1000 * 3600), 24), 
+                    percentage: Math.min((ms / (1000 * 3600 * 24)) * 100, 100)
+                }));
+            }, [filteredData, threshold]);
+
+            return (
+                <div className="max-w-6xl mx-auto p-4 md:p-8 space-y-6">
+                    <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 pb-6">
+                        <div className="flex items-center gap-6">
+                            <LabProjectsLogo />
+                            <div className="hidden md:block h-8 w-px bg-slate-200"></div>
+                            <div>
+                                <h1 className="text-2xl font-bold flex items-center gap-2 text-slate-900">
+                                    <Icon name="Activity" className="text-blue-600" size={24} /> Analizador de Presión
+                                </h1>
+                                <p className="text-slate-500 text-sm font-medium tracking-tight">Software de Gestión Hidráulica</p>
+                            </div>
+                        </div>
+                        <button 
+                            onClick={() => fileInputRef.current.click()} 
+                            className="bg-blue-600 text-white px-6 py-2.5 rounded-xl font-bold flex items-center gap-2 shadow-lg shadow-blue-100 hover:bg-blue-700 transition-all active:scale-95 text-sm"
+                        >
+                            <Icon name="Upload" size={18} /> Cargar Datos CSV
+                        </button>
+                        <input type="file" ref={fileInputRef} onChange={handleFileUpload} accept=".csv" className="hidden" />
+                    </header>
+
+                    {error && (
+                        <div className="p-4 bg-rose-50 text-rose-700 rounded-2xl border border-rose-100 flex items-center gap-3 animate-pulse">
+                            <Icon name="AlertCircle" /> 
+                            <span className="font-semibold text-sm">{error}</span>
+                        </div>
+                    )}
+
+                    {data.length > 0 ? (
+                        <>
+                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                                <div className="lg:col-span-2 bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
+                                    <div className="flex items-center gap-2 mb-4 font-bold text-slate-700">
+                                        <Icon name="Filter" className="text-blue-500" /> Rango de Análisis
+                                    </div>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div className="space-y-1">
+                                            <label className="text-[10px] font-bold text-slate-400 uppercase">Desde</label>
+                                            <input type="datetime-local" value={timeRange.start} onChange={e => setTimeRange({...timeRange, start: e.target.value})} className="border border-slate-200 p-2 rounded-lg w-full bg-slate-50 outline-none focus:ring-2 focus:ring-blue-500 transition-all"/>
+                                        </div>
+                                        <div className="space-y-1">
+                                            <label className="text-[10px] font-bold text-slate-400 uppercase">Hasta</label>
+                                            <input type="datetime-local" value={timeRange.end} onChange={e => setTimeRange({...timeRange, end: e.target.value})} className="border border-slate-200 p-2 rounded-lg w-full bg-slate-50 outline-none focus:ring-2 focus:ring-blue-500 transition-all"/>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div className="bg-white p-6 rounded-2xl border border-slate-100 shadow-sm">
+                                    <div className="flex items-center gap-2 mb-4 font-bold text-slate-700">
+                                        <Icon name="Settings" className="text-slate-500" /> Configuración de Red
+                                    </div>
+                                    <div className="space-y-1">
+                                        <label className="text-[10px] font-bold text-slate-400 uppercase">Umbral de Suministro</label>
+                                        <div className="flex items-center gap-2">
+                                            <input type="number" step="0.1" value={threshold} onChange={e => setThreshold(parseFloat(e.target.value)||0)} className="border border-slate-200 p-2 rounded-lg w-full font-bold outline-none focus:ring-2 focus:ring-blue-500"/>
+                                            <span className="text-slate-400 text-xs font-black">m.c.a.</span>
+                                        </div>
+                                        <p className="text-[9px] text-slate-400 mt-2 font-medium">Presión mínima para considerar el servicio activo.</p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <StatCard title="Presión Máxima" value={stats.max} unit="m.c.a." icon="TrendingUp" colorClass="bg-rose-500"/>
+                                <StatCard title="Presión Mínima" value={stats.min} unit="m.c.a." icon="TrendingDown" colorClass="bg-emerald-500"/>
+                                <StatCard title="Promedio Registrado" value={stats.avg} unit="m.c.a." icon="Activity" colorClass="bg-blue-500"/>
+                            </div>
+
+                            <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm h-[480px]">
+                                <div className="flex items-center justify-between mb-6">
+                                    <h3 className="font-bold text-slate-800 flex items-center gap-2 text-lg">
+                                        <Icon name="FileText" className="text-slate-400" /> Comportamiento Dinámico
+                                    </h3>
+                                    <div className="px-3 py-1 bg-slate-50 rounded-full text-[10px] font-bold text-slate-500">
+                                        {filteredData.length} Muestras
+                                    </div>
+                                </div>
+                                <ResponsiveContainer width="100%" height="85%">
+                                    <AreaChart data={filteredData}>
+                                        <defs>
+                                            <linearGradient id="colorP" x1="0" y1="0" x2="0" y2="1">
+                                                <stop offset="5%" stopColor="#2563eb" stopOpacity={0.1}/>
+                                                <stop offset="95%" stopColor="#2563eb" stopOpacity={0}/>
+                                            </linearGradient>
+                                        </defs>
+                                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                                        <XAxis 
+                                            dataKey="timestamp" 
+                                            type="number" 
+                                            domain={['dataMin', 'dataMax']} 
+                                            tickFormatter={t => new Date(t).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})} 
+                                            fontSize={10} 
+                                            stroke="#94a3b8"
+                                            tickLine={false}
+                                            axisLine={false}
+                                        />
+                                        <YAxis stroke="#94a3b8" fontSize={12} tickLine={false} axisLine={false} tickFormatter={v => v.toFixed(1)}/>
+                                        <Tooltip 
+                                            labelFormatter={l => new Date(l).toLocaleString()} 
+                                            contentStyle={{ borderRadius: '16px', border: 'none', boxShadow: '0 10px 25px rgba(0,0,0,0.05)', fontSize: '12px' }}
+                                        />
+                                        <Area type="monotone" dataKey="pressure" stroke="#2563eb" fill="url(#colorP)" strokeWidth={3} animationDuration={1000}/>
+                                        {threshold > 0 && (
+                                            <Line 
+                                                type="monotone" 
+                                                dataKey={() => threshold} 
+                                                stroke="#f59e0b" 
+                                                strokeDasharray="5 5" 
+                                                dot={false} 
+                                                strokeWidth={2}
+                                            />
+                                        )}
+                                    </AreaChart>
+                                </ResponsiveContainer>
+                            </div>
+
+                            <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
+                                <div className="p-6 border-b font-bold text-slate-800 flex items-center gap-2 bg-slate-50/30">
+                                    <Icon name="CheckCircle2" className="text-emerald-500" /> Reporte de Continuidad Operativa
+                                </div>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-left">
+                                        <thead className="bg-slate-50/50 text-slate-400 text-[10px] uppercase font-black tracking-widest">
+                                            <tr>
+                                                <th className="px-8 py-4">Fecha</th>
+                                                <th className="px-8 py-4 text-center">Horas Efectivas</th>
+                                                <th className="px-8 py-4">Nivel de Servicio</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {continuityData.map((r, i) => (
+                                                <tr key={i} className="hover:bg-slate-50/80 transition-colors group">
+                                                    <td className="px-8 py-5 font-semibold text-slate-600">{r.date}</td>
+                                                    <td className="px-8 py-5 text-center">
+                                                        <span className="text-lg font-bold text-slate-900">{r.hours.toFixed(2)}h</span>
+                                                        <span className="text-slate-400 font-medium text-xs ml-1">/ 24h</span>
+                                                    </td>
+                                                    <td className="px-8 py-5">
+                                                        <div className="flex items-center gap-6">
+                                                            <div className="flex-1 bg-slate-100 h-2.5 rounded-full overflow-hidden max-w-[240px]">
+                                                                <div 
+                                                                    className={`h-full transition-all duration-1000 ease-out ${r.percentage > 90 ? 'bg-emerald-500' : r.percentage > 50 ? 'bg-amber-500' : 'bg-rose-500'}`} 
+                                                                    style={{ width: `${r.percentage}%` }}
+                                                                ></div>
+                                                            </div>
+                                                            <span className={`text-xs font-black w-12 text-right ${r.percentage > 90 ? 'text-emerald-600' : r.percentage > 50 ? 'text-amber-600' : 'text-rose-600'}`}>
+                                                                {r.percentage.toFixed(1)}%
+                                                            </span>
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </>
+                    ) : (
+                        <div className="py-32 text-center bg-white border-2 border-dashed border-slate-200 rounded-[40px] space-y-6 transition-all hover:border-blue-300">
+                            <div className="w-24 h-24 bg-blue-50 rounded-full flex items-center justify-center mx-auto text-blue-500 shadow-xl shadow-blue-50/50">
+                                <Icon name="Upload" size={40}/>
+                            </div>
+                            <div className="max-w-sm mx-auto">
+                                <h2 className="text-2xl font-black text-slate-800 tracking-tight">Análisis de Red Desconectado</h2>
+                                <p className="text-slate-500 mt-2 text-sm leading-relaxed">Sube los registros brutos del sensor para comenzar el procesamiento de datos y cálculo de indicadores de continuidad.</p>
+                            </div>
+                            <div className="pt-8 opacity-30 grayscale scale-125">
+                                <LabProjectsLogo />
+                            </div>
+                        </div>
+                    )}
+
+                    <footer className="text-center py-12 border-t border-slate-100 flex flex-col items-center gap-4">
+                        <LabProjectsLogo />
+                        <p className="text-[9px] text-slate-400 uppercase tracking-[0.3em] font-black">Powered by LabProjects • Inteligencia Hídrica 2025</p>
+                    </footer>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
